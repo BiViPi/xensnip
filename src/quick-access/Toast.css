@@ -45,6 +45,41 @@
   white-space: nowrap;
 }
 
+.xs-toast.has-subtitle {
+  align-items: flex-start;
+  max-width: min(460px, calc(100vw - 32px));
+  max-height: min(180px, calc(100vh - 96px));
+  overflow-y: auto;
+  border-radius: 14px;
+  padding: 10px 14px;
+}
+
+.xs-toast.has-subtitle .toast-icon {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.xs-toast.has-subtitle .toast-title {
+  white-space: normal;
+}
+
+.toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.toast-subtitle {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: rgba(241, 245, 249, 0.85);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .toast-close-btn {
   background: transparent;
   border: none;
@@ -52,6 +87,7 @@
   padding: 2px;
   cursor: pointer;
   display: flex;
+  flex-shrink: 0;
   transition: color 0.2s;
 }
 

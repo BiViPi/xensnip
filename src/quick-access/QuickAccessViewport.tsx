@@ -6,8 +6,12 @@ import { CropBounds } from "../editor/useCropTool";
 import { LeftPanel } from "../left-panel/LeftPanel";
 import { QuickAccessCanvasArea } from "./QuickAccessCanvasArea";
 import { StudioCanvas } from "../studio/ui/StudioCanvas";
-import type { StudioExportHandle } from "../studio/types";
 import type { CanvasDocument } from "../editor/canvasDocument";
+import {
+  isStudioScreenDisplayable,
+  type StudioExportBinding,
+  type StudioScreenPreparation,
+} from "./useStudioScreenPreparation";
 
 interface ViewportLayout {
   topInset: number;
@@ -23,6 +27,7 @@ interface CanvasDims {
 }
 
 interface QuickAccessViewportProps {
+  backgroundOff: boolean;
   documents: ScreenshotDocument[];
   activeDocumentId: string | null;
   activeDoc: ScreenshotDocument | null;
@@ -30,7 +35,7 @@ interface QuickAccessViewportProps {
   dropTargetId: string | null;
   blockedTargetId: string | null;
   image: HTMLImageElement | null;
-  studioScreenImage?: HTMLImageElement | null;
+  studioPreparation: StudioScreenPreparation;
   canvasDocument: CanvasDocument | null;
   isLoading: boolean;
   isLeftPanelCollapsed: boolean;
@@ -65,10 +70,11 @@ interface QuickAccessViewportProps {
   onCanvasDocumentChange: (canvasDocument: CanvasDocument) => void;
   onCommitCrop: () => void;
   onCancelCrop: () => void;
-  onExportHandleChange: (h: StudioExportHandle | null) => void;
+  onExportHandleChange: (binding: StudioExportBinding | null, mountId: number) => void;
 }
 
 export function QuickAccessViewport({
+  backgroundOff,
   documents,
   activeDocumentId,
   activeDoc,
@@ -76,7 +82,7 @@ export function QuickAccessViewport({
   dropTargetId,
   blockedTargetId,
   image,
-  studioScreenImage,
+  studioPreparation,
   canvasDocument,
   isLoading,
   isLeftPanelCollapsed,
@@ -153,18 +159,38 @@ export function QuickAccessViewport({
                 width: `${previewW}px`,
                 height: `${previewH}px`,
                 transform: `translateX(${previewCenterOffsetX}px)`,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
               }}
             >
-              <StudioCanvas
-                preset={preset}
-                image={studioScreenImage ?? image}
-                onExportHandleChange={onExportHandleChange}
-                onPresetChange={onPresetChange}
-              />
+              {isStudioScreenDisplayable(studioPreparation) ? (
+                <StudioCanvas
+                  key={studioPreparation.revisionKey}
+                  preset={preset}
+                  image={studioPreparation.screenImage}
+                  revisionKey={studioPreparation.revisionKey}
+                  onExportHandleChange={onExportHandleChange}
+                  onPresetChange={onPresetChange}
+                />
+              ) : studioPreparation.status === "error" ? (
+                <div className="xs-loading xs-studio-state is-error" data-testid="studio-error">
+                  Could not prepare Studio preview. The original image is hidden to protect your edits. Switch to Flat mode and back to Studio to try again.
+                </div>
+              ) : studioPreparation.status === "preparing" ? (
+                <div className="xs-loading xs-studio-state" data-testid="studio-preparing">
+                  Preparing Studio preview...
+                </div>
+              ) : (
+                <div className="xs-loading xs-studio-state" data-testid="studio-unavailable">
+                  Studio preview is not ready.
+                </div>
+              )}
             </div>
           </div>
         ) : (
           <QuickAccessCanvasArea
+            backgroundOff={backgroundOff}
             image={image}
             canvasDocument={canvasDocument}
             preset={preset}

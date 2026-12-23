@@ -3,9 +3,10 @@ import { AlertTriangle, Trash2, X } from 'lucide-react';
 interface Props {
   onConfirm: () => void;
   onCancel: () => void;
+  hasMergedLayouts?: boolean;
 }
 
-export function CloseGuardModal({ onConfirm, onCancel }: Props) {
+export function CloseGuardModal({ onConfirm, onCancel, hasMergedLayouts = false }: Props) {
   return (
     <div className="xs-modal-overlay">
       <div className="xs-modal-content xs-guard-modal">
@@ -20,11 +21,19 @@ export function CloseGuardModal({ onConfirm, onCancel }: Props) {
         <div className="xs-modal-title">Unsaved Changes</div>
         
         <div className="xs-modal-body">
-          <p>
-            You have unsaved edits to this screenshot.<br />
-            Closing now will discard your annotations<br />
-            and crop changes.
-          </p>
+          {hasMergedLayouts ? (
+            <p>
+              You have unsaved edits in this session.<br />
+              Closing now will discard your merged layouts,<br />
+              annotations, and crop changes.
+            </p>
+          ) : (
+            <p>
+              You have unsaved edits to this screenshot.<br />
+              Closing now will discard your annotations<br />
+              and crop changes.
+            </p>
+          )}
         </div>
 
         <div className="xs-modal-footer">

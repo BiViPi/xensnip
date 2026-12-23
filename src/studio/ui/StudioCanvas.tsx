@@ -1,7 +1,8 @@
-import { useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { EditorPreset } from '../../compose/preset';
 import type { StudioExportHandle, StudioRenderConfig } from '../types';
+import type { StudioExportBinding } from '../../quick-access/useStudioScreenPreparation';
 import { resolveStudioPreset } from '../state/useStudioState';
 import { useStudioRenderer } from '@studio-impl/renderer/useStudioRenderer';
 import { getBackground } from '@studio-impl/backgrounds';
@@ -10,16 +11,34 @@ import { Move } from 'lucide-react';
 interface Props {
   preset: EditorPreset;
   image: HTMLImageElement;
-  onExportHandleChange: (h: StudioExportHandle | null) => void;
+  revisionKey: string;
+  onExportHandleChange: (binding: StudioExportBinding | null, mountId: number) => void;
   onPresetChange: (preset: EditorPreset) => void;
 }
 
 const OFFSET_LIMIT = 0.42;
+let nextStudioCanvasMountId = 1;
 
-export function StudioCanvas({ preset, image, onExportHandleChange, onPresetChange }: Props) {
+export function StudioCanvas({ preset, image, revisionKey, onExportHandleChange, onPresetChange }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const presetRef = useRef(preset);
+  const mountIdRef = useRef<number | null>(null);
+  if (mountIdRef.current === null) {
+    mountIdRef.current = nextStudioCanvasMountId++;
+  }
+  const rawHandleRef = useRef<StudioExportHandle | null>(null);
+  const onExportHandleChangeRef = useRef(onExportHandleChange);
+  useLayoutEffect(() => {
+    onExportHandleChangeRef.current = onExportHandleChange;
+  });
+
+  const handleRawExportHandleChange = useCallback((handle: StudioExportHandle | null) => {
+    rawHandleRef.current = handle;
+    if (!handle) {
+      onExportHandleChangeRef.current(null, mountIdRef.current!);
+    }
+  }, []);
   const dragStateRef = useRef<{
     startClientX: number;
     startClientY: number;
@@ -28,7 +47,7 @@ export function StudioCanvas({ preset, image, onExportHandleChange, onPresetChan
     width: number;
     height: number;
   } | null>(null);
-  const studioPreset = resolveStudioPreset(preset);
+  const studioPreset = useMemo(() => resolveStudioPreset(preset), [preset]);
   presetRef.current = preset;
   const config = useMemo<StudioRenderConfig>(() => {
     const background = getBackground(studioPreset.background_id);
@@ -57,11 +76,32 @@ export function StudioCanvas({ preset, image, onExportHandleChange, onPresetChan
     };
   }, [image, studioPreset]);
 
-  useStudioRenderer(canvasRef, config, onExportHandleChange);
+  useStudioRenderer(canvasRef, config, handleRawExportHandleChange);
+
+  // Declared after useStudioRenderer so config.screenshotImage has been applied before binding the handle.
+  useEffect(() => {
+    const handle = rawHandleRef.current;
+    if (!handle) {
+      onExportHandleChangeRef.current(null, mountIdRef.current!);
+      return;
+    }
+    onExportHandleChangeRef.current(
+      {
+        revisionKey,
+        handle,
+        mountId: mountIdRef.current!,
+      },
+      mountIdRef.current!,
+    );
+  }, [revisionKey]);
+
+  const stopDrag = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => stopDrag.current?.(), [revisionKey]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     const shell = shellRef.current;
     if (!shell) return;
+    stopDrag.current?.();
     const rect = shell.getBoundingClientRect();
     dragStateRef.current = {
       startClientX: event.clientX,
@@ -96,13 +136,17 @@ export function StudioCanvas({ preset, image, onExportHandleChange, onPresetChan
     };
 
     const handlePointerUp = () => {
+      stopDrag.current = null;
       dragStateRef.current = null;
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
 
+    stopDrag.current = handlePointerUp;
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
   };
 
   return (

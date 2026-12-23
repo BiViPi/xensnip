@@ -305,13 +305,15 @@ fn spawn_window(
         .always_on_top(false)
         .skip_taskbar(false)
         .transparent(true)
-        .focused(true)
+        .focused(false)
+        .visible(false)
         .inner_size(EDITOR_WIDTH as f64, EDITOR_HEIGHT as f64)
         .min_inner_size(EDITOR_MIN_WIDTH as f64, EDITOR_MIN_HEIGHT as f64)
         .position(x as f64, y as f64)
         .build()?;
 
     let _ = crate::apply_window_native_style(&window);
+    show_existing_window(&window);
 
     let app_handle = app.clone();
     window.on_window_event(move |event| {
@@ -366,8 +368,13 @@ fn spawn_empty_window(
 }
 
 fn show_existing_window(window: &tauri::WebviewWindow) {
+    if window.is_visible().unwrap_or(false) {
+        return;
+    }
+
+    // Keep Tauri's visibility state in sync with Windows so dismiss can hide the editor.
+    let _ = window.minimize();
     let _ = window.show();
-    let _ = window.unminimize();
 }
 
 fn cleanup_hidden_window_session(app: &AppHandle) {

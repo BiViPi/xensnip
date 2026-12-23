@@ -29,7 +29,7 @@ Click the preview image below to download the tutorial video.
 
 ## Version
 
-Current release: `0.6.0`
+Repository version: `0.6.1`
 
 ## What XenSnip Does
 
@@ -59,7 +59,7 @@ For normal use, download the latest Windows installer from GitHub Releases:
 - Release page: [GitHub Releases](https://github.com/BiViPi/xensnip/releases)
 - Landing page: [XenSnip landing page](https://xensnip-landing-page.vercel.app/)
 
-The `0.6.0` release is intended to be distributed as installer packages rather than as a source-only package.
+Windows releases are distributed as installer packages.
 
 Release package formats:
 

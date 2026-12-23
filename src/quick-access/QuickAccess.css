@@ -125,6 +125,33 @@ body {
   font-size: 14px;
 }
 
+.xs-canvas.xs-canvas-unframed {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+[data-theme='light'] .xs-canvas.xs-canvas-unframed {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.xs-studio-state {
+  max-width: 420px;
+  padding: 18px 22px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.xs-studio-state.is-error {
+  border-color: rgba(239, 68, 68, 0.35);
+  color: var(--text-primary);
+}
+
 /* ── Modal (xs-modal) ── */
 .xs-modal-overlay {
   position: fixed;

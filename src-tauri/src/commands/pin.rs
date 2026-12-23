@@ -1,8 +1,10 @@
+use super::asset::read_image_payload;
 use crate::asset::{Asset, AssetRegistry};
 use image::GenericImageView;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use tauri::ipc::Request;
 use tauri::{webview::PageLoadEvent, AppHandle, Manager, WebviewWindowBuilder};
 use uuid::Uuid;
 
@@ -111,7 +113,8 @@ fn decode_png_dimensions(png_bytes: &[u8]) -> Result<(u32, u32), String> {
 }
 
 #[tauri::command]
-pub fn pin_create(app: AppHandle, png_bytes: Vec<u8>) -> Result<PinCreateResult, String> {
+pub fn pin_create(app: AppHandle, request: Request<'_>) -> Result<PinCreateResult, String> {
+    let png_bytes = read_image_payload(request.body())?;
     let pin_id = format!("pin-{}", Uuid::new_v4());
     let asset_id = format!("pin-asset-{}", Uuid::new_v4());
     let (width, height) = decode_png_dimensions(&png_bytes)?;
@@ -141,7 +144,7 @@ pub fn pin_create(app: AppHandle, png_bytes: Vec<u8>) -> Result<PinCreateResult,
     let registry = app.state::<AssetRegistry>();
     let asset = Asset::new(
         asset_id.clone(),
-        std::sync::Arc::new(png_bytes),
+        std::sync::Arc::new(png_bytes.into_owned()),
         width,
         height,
     );

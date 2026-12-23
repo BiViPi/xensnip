@@ -54,7 +54,7 @@ afterEach(() => {
 });
 
 describe("App version consistency and UI display", () => {
-  it("keeps package.json, tauri.conf.json, and Cargo.toml synced at 0.6.0", () => {
+  it("keeps package.json, tauri.conf.json, and Cargo.toml synced at 0.6.1", () => {
     const repoRoot = path.resolve(__dirname, "../../..");
     const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf-8")) as { version: string };
     const tauriConf = JSON.parse(
@@ -62,8 +62,8 @@ describe("App version consistency and UI display", () => {
     ) as { version: string };
     const cargoToml = fs.readFileSync(path.join(repoRoot, "src-tauri/Cargo.toml"), "utf-8");
 
-    expect(APP_VERSION).toBe("0.6.0");
-    expect(APP_VERSION_LABEL).toBe("v0.6.0");
+    expect(APP_VERSION).toBe("0.6.1");
+    expect(APP_VERSION_LABEL).toBe("v0.6.1");
     expect(pkg.version).toBe(APP_VERSION);
     expect(tauriConf.version).toBe(APP_VERSION);
     expect(cargoToml).toContain(`version = "${APP_VERSION}"`);
@@ -72,14 +72,14 @@ describe("App version consistency and UI display", () => {
   it("displays app title and version badge in TitleBar", () => {
     render(<TitleBar title="Xensnip" />);
     expect(screen.getByText("Xensnip")).toBeTruthy();
-    expect(screen.getByTestId("titlebar-version").textContent).toBe("v0.6.0");
+    expect(screen.getByTestId("titlebar-version").textContent).toBe("v0.6.1");
   });
 
   it("displays version badge and footer label in Settings", async () => {
     render(<Settings />);
     const badge = await screen.findByTestId("settings-version-badge");
-    expect(badge.textContent).toBe("v0.6.0");
-    expect(screen.getByText("XenSnip v0.6.0")).toBeTruthy();
-    expect(screen.getByTestId("titlebar-version").textContent).toBe("v0.6.0");
+    expect(badge.textContent).toBe("v0.6.1");
+    expect(screen.getByText("XenSnip v0.6.1")).toBeTruthy();
+    expect(screen.getByTestId("titlebar-version").textContent).toBe("v0.6.1");
   });
 });

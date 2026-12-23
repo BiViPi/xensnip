@@ -4,13 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QuickBar } from '../QuickBar';
 import type { EditorPreset } from '../../compose/preset';
 import type { ScreenshotDocument } from '../useScreenshotDocuments';
-import type { Settings } from '../../ipc/types';
+import type { StudioExportSnapshot } from '../../quick-access/useStudioScreenPreparation';
 import { createCanvasDocument, createCanvasImageObject } from '../canvasDocument';
+import type { Settings } from '../../ipc/types';
 
 const {
   composeToBlob,
   composeDocumentToBytes,
   composeWithAnnotations,
+  composeUnframedPng,
   clipboardWriteImage,
   exportSaveMedia,
   openSettingsWindow,
@@ -20,6 +22,7 @@ const {
   composeToBlob: vi.fn(),
   composeDocumentToBytes: vi.fn(),
   composeWithAnnotations: vi.fn(),
+  composeUnframedPng: vi.fn(),
   clipboardWriteImage: vi.fn(),
   exportSaveMedia: vi.fn(),
   openSettingsWindow: vi.fn(),
@@ -39,6 +42,7 @@ vi.mock('../../compose/compose', () => ({
 
 vi.mock('../../compose/composeWithAnnotations', () => ({
   composeWithAnnotations,
+  composeUnframedPng,
   composeAnnotatedScreenImage: vi.fn(),
 }));
 
@@ -185,7 +189,17 @@ function renderQuickBar(overrides: Partial<React.ComponentProps<typeof QuickBar>
       onFlush: vi.fn(),
       presentationMode: 'flat',
       onPresentationModeChange: vi.fn(),
-      studioExportHandle: null,
+      studioExportSnapshot: {
+        preparation: {
+          status: 'clean',
+          revisionKey: 'rev-1',
+          screenImage: image,
+          errorMessage: null,
+          sourceObjectsId: 0,
+        },
+        ratio: preset.ratio,
+        exportBinding: null,
+      },
       ...overrides,
     }),
   );
@@ -196,6 +210,7 @@ describe('QuickBar studio export integration', () => {
     composeToBlob.mockReset();
     composeDocumentToBytes.mockReset();
     composeWithAnnotations.mockReset();
+    composeUnframedPng.mockReset();
     clipboardWriteImage.mockReset();
     exportSaveMedia.mockReset();
     openSettingsWindow.mockReset();
@@ -203,6 +218,24 @@ describe('QuickBar studio export integration', () => {
     exportStudioPng.mockReset();
     annotationState.clearAll.mockReset();
     annotationState.objects = [];
+  });
+
+  it('exports every checked Flat capture without a frame as PNG when the session background is off', async () => {
+    const selected = { ...activeDocument, isExportChecked: true };
+    const background = { ...selected, id: 'other', filename: 'other', preset: { ...preset, padding: 70 } };
+    const bytes = new Uint8Array([1, 2, 3]);
+    composeUnframedPng.mockResolvedValue(bytes);
+    exportSaveMedia.mockResolvedValue(true);
+    const toast = vi.fn();
+    renderQuickBar({
+      activeDocument: selected, documents: [selected, background], backgroundOff: true, showToast: toast,
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/i }));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('Exported 2 items', 'success'));
+    expect(composeUnframedPng).toHaveBeenNthCalledWith(1, selected, preset, annotationState.objects);
+    expect(composeUnframedPng).toHaveBeenNthCalledWith(2, background, background.preset, background.annotation.objects);
+    expect(exportSaveMedia).toHaveBeenLastCalledWith(bytes, settings.export_folder, 'other.png', true);
+    expect(composeDocumentToBytes).not.toHaveBeenCalled();
   });
 
   afterEach(() => {
@@ -214,7 +247,17 @@ describe('QuickBar studio export integration', () => {
     renderQuickBar({
       showToast,
       presentationMode: 'studio',
-      studioExportHandle: null,
+      studioExportSnapshot: {
+        preparation: {
+          status: 'clean',
+          revisionKey: 'rev-1',
+          screenImage: image,
+          errorMessage: null,
+          sourceObjectsId: 0,
+        },
+        ratio: preset.ratio,
+        exportBinding: null,
+      },
     });
 
     fireEvent.click(screen.getByRole('button', { name: /copy/i }));
@@ -226,15 +269,93 @@ describe('QuickBar studio export integration', () => {
     expect(clipboardWriteImage).not.toHaveBeenCalled();
   });
 
+  it('blocks Copy, Export, and Pin when studio snapshot is missing or preparation failed', () => {
+    const showToast = vi.fn();
+    const { rerender } = renderQuickBar({
+      showToast,
+      presentationMode: 'studio',
+      studioExportSnapshot: null,
+      getStudioExportSnapshot: () => null,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /copy/i }));
+    fireEvent.click(screen.getByRole('button', { name: /export/i }));
+    fireEvent.click(screen.getByRole('button', { name: /pin/i }));
+
+    expect(exportStudioPng).not.toHaveBeenCalled();
+    expect(clipboardWriteImage).not.toHaveBeenCalled();
+    expect(exportSaveMedia).not.toHaveBeenCalled();
+
+    const errorSnapshot: StudioExportSnapshot = {
+      preparation: {
+        status: 'error',
+        revisionKey: 'rev-1',
+        screenImage: null,
+        errorMessage: 'bake failed',
+        sourceObjectsId: 0,
+      },
+      ratio: preset.ratio,
+      exportBinding: {
+        revisionKey: 'rev-1',
+        mountId: 1,
+        handle: { isReady: true, exportPng: vi.fn() },
+      },
+    };
+    rerender(
+      React.createElement(QuickBar, {
+        preset,
+        setPreset: vi.fn(),
+        image,
+        isActionInFlight: false,
+        setIsActionInFlight: vi.fn(),
+        showToast,
+        activePop: null,
+        onActivePopChange: vi.fn(),
+        settings,
+        onRefreshSettings: vi.fn(),
+        onOpenPresetManager: vi.fn(),
+        documents: [activeDocument],
+        activeDocument,
+        onClearAllSession: vi.fn(),
+        onFlush: vi.fn(),
+        presentationMode: 'studio',
+        onPresentationModeChange: vi.fn(),
+        studioExportSnapshot: errorSnapshot,
+        getStudioExportSnapshot: () => errorSnapshot,
+      }),
+    );
+
+    expect((screen.getByRole('button', { name: /copy/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /export/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /pin/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('forces active-document PNG export and warns when batch export is requested in studio mode', async () => {
     const showToast = vi.fn();
     exportStudioPng.mockResolvedValue(new Uint8Array([1, 2, 3]));
-    exportSaveMedia.mockResolvedValue(undefined);
+    exportSaveMedia.mockResolvedValue(true);
+
+    const readySnapshot: StudioExportSnapshot = {
+      preparation: {
+        status: 'clean',
+        revisionKey: 'rev-studio',
+        screenImage: image,
+        errorMessage: null,
+        sourceObjectsId: 0,
+      },
+      ratio: preset.ratio,
+      exportBinding: {
+        revisionKey: 'rev-studio',
+        mountId: 1,
+        handle: { isReady: true, exportPng: vi.fn() },
+      },
+    };
 
     renderQuickBar({
       showToast,
       presentationMode: 'studio',
-      studioExportHandle: { isReady: true, exportPng: vi.fn() },
+      studioExportSnapshot: readySnapshot,
+      getStudioExportSnapshot: () => readySnapshot,
       documents: [
         { ...activeDocument, isExportChecked: true },
         otherDocument,
@@ -265,7 +386,7 @@ describe('QuickBar studio export integration', () => {
   it('uses each document preset during flat batch export', async () => {
     const showToast = vi.fn();
     composeDocumentToBytes.mockResolvedValue(new Uint8Array([9, 9, 9]));
-    exportSaveMedia.mockResolvedValue(undefined);
+    exportSaveMedia.mockResolvedValue(true);
 
     const studioDoc = {
       ...otherDocument,
@@ -317,6 +438,48 @@ describe('QuickBar studio export integration', () => {
       expect(showToast).toHaveBeenCalledWith('Failed to copy image', 'error');
     });
     expect(quickAccessSetBusy).toHaveBeenLastCalledWith('quick_access_session', false);
+  });
+
+  it('reports saved count and failed filename for partial flat batch export while keeping save sound enabled', async () => {
+    const showToast = vi.fn();
+    const audioPlay = vi.fn().mockResolvedValue(undefined);
+    const AudioSpy = vi.fn().mockImplementation(function () {
+      return { play: audioPlay };
+    });
+    vi.stubGlobal('Audio', AudioSpy);
+
+    const docA: ScreenshotDocument = { ...activeDocument, id: 'doc-a', filename: 'alpha', isExportChecked: true };
+    const docB: ScreenshotDocument = { ...activeDocument, id: 'doc-b', filename: 'beta', isExportChecked: true };
+    const docC: ScreenshotDocument = { ...activeDocument, id: 'doc-c', filename: 'gamma', isExportChecked: true };
+
+    composeToBlob.mockResolvedValue(new Uint8Array([1]));
+    composeDocumentToBytes.mockResolvedValue(new Uint8Array([2]));
+    exportSaveMedia
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('disk locked'))
+      .mockResolvedValueOnce(true);
+
+    try {
+      renderQuickBar({
+        showToast,
+        activeDocument: docA,
+        documents: [docA, docB, docC],
+        settings: { ...settings, export_format: 'JPEG', play_save_sound: true },
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /export/i }));
+
+      await vi.waitFor(() => {
+        expect(showToast).toHaveBeenCalledWith('Saved 2 of 3 images', 'error', {
+          subtitle: 'Failed: beta.jpg',
+          durationMs: 8000,
+        });
+      });
+      expect(exportSaveMedia).toHaveBeenCalledTimes(3);
+      expect(AudioSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('shows an error toast and suppresses save sound when all batch export items fail', async () => {

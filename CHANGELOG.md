@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.1] - 2026-12-23
+
+### Added
+- A session-wide Background toggle for the Flat editor. Turning it off removes the decorative frame from preview, Copy, Pin, and Export while retaining crops, annotations, and redactions. Export uses PNG and keeps the original or cropped dimensions for a single screenshot.
+
+### Changed
+- Unnamed exports start at `capture-01` and advance to the next available number for each format. Existing files and explicit names keep their existing handling.
+- Capture previews, Copy, and Pin transfer PNG images as binary data between the editor and the Windows app.
+
+### Fixed
+- Studio waits for the current image and its edits before displaying or exporting it. Switching images avoids stale previews, and dragging a frame stops when leaving that image.
+- Closing Quick Access hides the window and warns before discarding a merged layout, even if the merged capture is in the background.
+- Partial Flat batch exports report how many images were saved and identify the failed captures.
+
 ## [0.5.0] - 2026-06-07
 
 ### Added

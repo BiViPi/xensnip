@@ -2,7 +2,11 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import type { StudioExportHandle } from "../studio/types";
+import {
+  useStudioScreenPreparation,
+  type StudioExportBinding,
+  type StudioExportSnapshot,
+} from "./useStudioScreenPreparation";
 import Konva from "konva";
 import {
   assetRelease,
@@ -16,7 +20,7 @@ import { DEFAULT_PRESET, EditorPreset, type PresentationMode } from "../compose/
 import { preloadWallpaper, getOrLoadWallpaper } from "../compose/core";
 import { composeAnnotatedScreenImage } from "../compose/composeWithAnnotations";
 import { flushEditingText } from "../annotate/TextInlineEditor";
-import { Toast } from "../editor/Toast";
+import { Toast, type ToastOptions } from "../editor/Toast";
 import { TitleBar } from "../editor/TitleBar";
 import { PresetManager } from "../editor/controls/PresetManager";
 import { RightSidebar } from "../sidebar/RightSidebar";
@@ -35,7 +39,7 @@ import { useQuickAccessSessionController } from "./useQuickAccessSessionControll
 import { QuickAccessViewport } from "./QuickAccessViewport";
 import { QuickAccessDock } from "./QuickAccessDock";
 import { CloseGuardModal } from "./CloseGuardModal";
-import { hasAnyUnsavedSessionChanges } from "./unsavedChanges";
+import { hasAnyUnsavedSessionChanges, hasMergedSessionLayout } from "./unsavedChanges";
 import { getSelectedCanvasImage, removeCanvasImage } from "../editor/canvasDocument";
 import "./QuickAccess.css";
 
@@ -78,7 +82,12 @@ export function QuickAccess() {
   }));
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [preset, setPreset] = useState<EditorPreset>(DEFAULT_PRESET);
-  const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
+  const [backgroundOff, setBackgroundOff] = useState(false);
+  const [toast, setToast] = useState<{
+    message: string;
+    subtitle?: string;
+    type: "success" | "error";
+  } | null>(null);
   const [isActionInFlight, setIsActionInFlight] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [wallpaperFlip, setWallpaperFlip] = useState(0);
@@ -100,16 +109,24 @@ export function QuickAccess() {
     startY: number;
   } | null>(null);
   const suppressSelectionClickRef = useRef(false);
-  const [studioExportHandle, setStudioExportHandle] = useState<StudioExportHandle | null>(null);
-  const [studioScreenImage, setStudioScreenImage] = useState<HTMLImageElement | null>(null);
-  const [isStudioBaking, setIsStudioBaking] = useState(false);
-  const studioBakeTokenRef = useRef(0);
-  const studioBakedBlobUrlRef = useRef<string | null>(null);
-  const studioExportHandleRef = useRef<StudioExportHandle | null>(null);
-  const onExportHandleChange = useCallback((h: StudioExportHandle | null) => {
-    studioExportHandleRef.current = h;
-    setStudioExportHandle(h);
-  }, []);
+  const [studioExportBinding, setStudioExportBinding] = useState<StudioExportBinding | null>(null);
+  const studioExportBindingRef = useRef<StudioExportBinding | null>(null);
+  const presetRef = useRef(preset);
+  presetRef.current = preset;
+  const onExportHandleChange = useCallback(
+    (binding: StudioExportBinding | null, mountId: number) => {
+      if (binding === null) {
+        if (studioExportBindingRef.current?.mountId === mountId) {
+          studioExportBindingRef.current = null;
+          setStudioExportBinding(null);
+        }
+        return;
+      }
+      studioExportBindingRef.current = binding;
+      setStudioExportBinding(binding);
+    },
+    [],
+  );
 
   const applyLoadedSettings = useCallback((nextSettings: Settings) => {
     setSettings(nextSettings);
@@ -157,58 +174,27 @@ export function QuickAccess() {
   // ── 2. Crop tool ────────────────────────────────────────────────────────
   const { activeTool, setActiveTool, objects } = useAnnotationStore();
 
-  const selectedCanvasImage = getSelectedCanvasImage(activeDoc?.canvas);
-  const needsStudioBake =
-    preset.presentation_mode === "studio" &&
-    Boolean(image) &&
-    (activeDoc?.canvas.images.length ?? 0) <= 1 &&
-    (objects.length > 0 || Boolean(selectedCanvasImage?.sourceCrop));
+  const studioPreparation = useStudioScreenPreparation({
+    isStudioMode: preset.presentation_mode === "studio",
+    activeDoc,
+    image,
+    preset,
+    objects,
+    composeFn: composeAnnotatedScreenImage,
+  });
+  const studioPreparationRef = useRef(studioPreparation);
+  studioPreparationRef.current = studioPreparation;
 
-  useEffect(() => {
-    const token = ++studioBakeTokenRef.current;
-
-    if (!needsStudioBake || !image) {
-      setStudioScreenImage(null);
-      setIsStudioBaking(false);
-      if (studioBakedBlobUrlRef.current) {
-        revokeManagedUrl(studioBakedBlobUrlRef.current);
-        studioBakedBlobUrlRef.current = null;
-      }
-      return;
-    }
-
-    setIsStudioBaking(true);
-    void composeAnnotatedScreenImage(image, preset, objects, activeDoc?.canvas)
-      .then((bakedImg) => {
-        if (studioBakeTokenRef.current !== token) {
-          revokeManagedUrl(bakedImg.src);
-          return;
-        }
-        const prevUrl = studioBakedBlobUrlRef.current;
-        studioBakedBlobUrlRef.current = bakedImg.src?.startsWith("blob:") ? bakedImg.src : null;
-        setStudioScreenImage(bakedImg);
-        setIsStudioBaking(false);
-        if (prevUrl && prevUrl !== studioBakedBlobUrlRef.current) {
-          revokeManagedUrl(prevUrl);
-        }
-      })
-      .catch((err) => {
-        if (studioBakeTokenRef.current !== token) return;
-        console.error("Failed to bake Studio screen image", err);
-        setStudioScreenImage(null);
-        setIsStudioBaking(false);
-      });
-  }, [needsStudioBake, image, preset, objects, activeDoc?.canvas]);
-
-  useEffect(() => {
-    return () => {
-      studioBakeTokenRef.current += 1;
-      if (studioBakedBlobUrlRef.current) {
-        revokeManagedUrl(studioBakedBlobUrlRef.current);
-        studioBakedBlobUrlRef.current = null;
-      }
-    };
-  }, []);
+  const studioExportSnapshot: StudioExportSnapshot = {
+    preparation: studioPreparation,
+    ratio: preset.ratio,
+    exportBinding: studioExportBinding,
+  };
+  const getStudioExportSnapshot = useCallback((): StudioExportSnapshot => ({
+    preparation: studioPreparationRef.current,
+    ratio: presetRef.current.ratio,
+    exportBinding: studioExportBindingRef.current,
+  }), []);
   const setActiveUtility = useMeasureStore((s) => s.setActiveUtility);
   const closeSidebarFeature = useSidebarStore((s) => s.closeFeature);
   const {
@@ -352,10 +338,28 @@ export function QuickAccess() {
     }).catch(console.error);
   }, [applyLoadedSettings]);
 
-  const showToast = useCallback((message: string, type: "success" | "error" = "success") => {
-    setToast({ message, type });
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 3000);
+  const showToast = useCallback((
+    message: string,
+    type: "success" | "error" = "success",
+    options?: ToastOptions,
+  ) => {
+    setToast({ message, subtitle: options?.subtitle, type });
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, options?.durationMs ?? 3000);
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
   }, []);
 
   const resetDragState = useCallback(() => {
@@ -570,7 +574,7 @@ export function QuickAccess() {
       refreshSettings();
       void (async () => {
         try {
-          setToast(null);
+          dismissToast();
           await bootstrapAssetRef.current(event.payload.asset_id, {
             captureKind: event.payload.capture_meta.capture_kind,
           });
@@ -604,7 +608,7 @@ export function QuickAccess() {
       unlistenShow?.();
       unlistenFailure?.();
     };
-  }, [refreshSettings, bootstrapAssetRef, showToast]);
+  }, [refreshSettings, bootstrapAssetRef, showToast, dismissToast]);
 
   useEffect(() => {
     if (initialAssetHandledRef.current) return;
@@ -670,6 +674,7 @@ export function QuickAccess() {
     setImage(null);
     setCropBounds(null);
     setShowCloseGuard(false);
+    setBackgroundOff(false);
     await quickAccessDismissCurrent();
   }, [clearAll, releaseDocument, preset]);
 
@@ -697,8 +702,8 @@ export function QuickAccess() {
       cancelCrop();
     }
     if (nextMode === "flat") {
-      studioExportHandleRef.current = null;
-      setStudioExportHandle(null);
+      studioExportBindingRef.current = null;
+      setStudioExportBinding(null);
     }
     setPreset((prev) => (
       prev.presentation_mode === nextMode
@@ -717,10 +722,8 @@ export function QuickAccess() {
   useEffect(() => {
     const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
       event.preventDefault();
-      event.preventDefault();
       flushEditingText();
       if (hasUnsavedChanges()) {
-        event.preventDefault();
         setShowCloseGuard(true);
         return;
       }
@@ -770,8 +773,8 @@ export function QuickAccess() {
         dropTargetId={dropTargetId}
         blockedTargetId={blockedTargetId}
         image={image}
-
-        studioScreenImage={studioScreenImage}
+        studioPreparation={studioPreparation}
+        backgroundOff={backgroundOff}
         canvasDocument={activeDoc?.canvas ?? null}
         isLoading={isLoading}
         isLeftPanelCollapsed={isLeftPanelCollapsed}
@@ -813,6 +816,8 @@ export function QuickAccess() {
       />
 
       <QuickAccessDock
+        backgroundOff={backgroundOff}
+        onBackgroundToggle={() => setBackgroundOff((off) => !off)}
         activeDoc={activeDoc}
         image={image}
 
@@ -832,8 +837,8 @@ export function QuickAccess() {
         onClearAllSession={handleClearAllInSession}
         onFlush={flushActiveDocument}
         onPresentationModeChange={handlePresentationModeChange}
-        studioExportHandle={studioExportHandle}
-        isStudioBaking={isStudioBaking}
+        studioExportSnapshot={studioExportSnapshot}
+        getStudioExportSnapshot={getStudioExportSnapshot}
       />
 
       {isPresetManagerOpen && (
@@ -845,13 +850,21 @@ export function QuickAccess() {
         />
       )}
 
-      {toast && <Toast message={toast.message} type={toast.type} />}
+      {toast && (
+        <Toast
+          message={toast.message}
+          subtitle={toast.subtitle}
+          type={toast.type}
+          onClose={toast.subtitle ? dismissToast : undefined}
+        />
+      )}
       <RightSidebar presentationMode={preset.presentation_mode} />
 
       {showCloseGuard && (
         <CloseGuardModal 
           onConfirm={handleConfirmClose}
           onCancel={() => setShowCloseGuard(false)}
+          hasMergedLayouts={hasMergedSessionLayout(documents)}
         />
       )}
     </div>

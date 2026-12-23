@@ -7258,7 +7258,7 @@ dependencies = [
 
 [[package]]
 name = "xensnip"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "image 0.24.9",

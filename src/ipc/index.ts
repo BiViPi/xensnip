@@ -66,14 +66,12 @@ export async function assetRelease(assetId: string, consumer: string): Promise<v
 }
 
 export async function assetReadPng(assetId: string): Promise<Uint8Array> {
-  const pngBytes = await invoke<number[]>("asset_read_png", { assetId });
+  const pngBytes = await invoke<ArrayBuffer>("asset_read_png", { assetId });
   return new Uint8Array(pngBytes);
 }
 
 export async function clipboardWriteImage(pngBytes: Uint8Array): Promise<void> {
-  return await invoke<void>("clipboard_write_image", {
-    pngBytes,
-  });
+  return await invoke<void>("clipboard_write_image", pngBytes);
 }
 
 export async function exportSaveMedia(

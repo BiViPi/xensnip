@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import Konva from "konva";
 import { composeCanvasDocumentToCanvas } from "../compose/compose";
 import { EditorPreset } from "../compose/preset";
+import { unframedPreset } from "../compose/unframedPreset";
 import { AnnotationStage } from "../annotate/AnnotationStage";
 import { FloatingToolbarManager } from "../annotate/floating/FloatingToolbarManager";
 import { CropOverlay } from "../editor/CropOverlay";
@@ -9,7 +10,7 @@ import { ShadowDotOverlay } from "../editor/ShadowDotOverlay";
 import { CropBounds } from "../editor/useCropTool";
 import { CanvasDocument, getSelectedCanvasImage } from "../editor/canvasDocument";
 import { CanvasImageOverlay } from "../editor/CanvasImageOverlay";
-import { getCanvasDocumentDimensions } from "../compose/canvasDocument";
+import { getCanvasDocumentBounds, getCanvasDocumentDimensions } from "../compose/canvasDocument";
 
 interface CanvasAreaLayout {
   topInset: number;
@@ -24,6 +25,7 @@ interface CanvasDims {
 }
 
 interface QuickAccessCanvasAreaProps {
+  backgroundOff: boolean;
   image: HTMLImageElement;
   canvasDocument: CanvasDocument;
   preset: EditorPreset;
@@ -51,6 +53,7 @@ interface QuickAccessCanvasAreaProps {
 }
 
 export function QuickAccessCanvasArea({
+  backgroundOff,
   image,
   canvasDocument,
   preset,
@@ -82,13 +85,20 @@ export function QuickAccessCanvasArea({
   // wallpaperFlip is a counter bumped by the shell when a wallpaper finishes loading.
   useLayoutEffect(() => {
     if (!canvasRef.current) return;
-    composeCanvasDocumentToCanvas(canvasRef.current, canvasDocument, preset, previewRenderScale);
+    composeCanvasDocumentToCanvas(
+      canvasRef.current, canvasDocument, backgroundOff ? unframedPreset(preset) : preset, previewRenderScale,
+    );
     setCanvasRevision((rev) => rev + 1);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [image, canvasDocument, preset, wallpaperFlip, dims, previewRenderScale]);
+  }, [image, canvasDocument, preset, wallpaperFlip, dims, previewRenderScale, backgroundOff]);
 
   const canvasDims = getCanvasDocumentDimensions(canvasDocument, preset);
   const selectedImage = getSelectedCanvasImage(canvasDocument);
+  const bounds = getCanvasDocumentBounds(canvasDocument);
+  const left = Math.round(canvasDims.contentOffsetX + bounds.minX) * previewScale;
+  const top = Math.round(canvasDims.contentOffsetY + bounds.minY) * previewScale;
+  const right = Math.max(0, previewW - left - canvasDims.contentW * previewScale);
+  const bottom = Math.max(0, previewH - top - canvasDims.contentH * previewScale);
 
   return (
     <div
@@ -111,7 +121,7 @@ export function QuickAccessCanvasArea({
       >
         <canvas
           ref={canvasRef}
-          className="xs-canvas"
+          className={backgroundOff ? "xs-canvas xs-canvas-unframed" : "xs-canvas"}
           style={{ width: "100%", height: "100%" }}
         />
         <CanvasImageOverlay
@@ -121,16 +131,22 @@ export function QuickAccessCanvasArea({
           interactive={activeTool === "select"}
           onCanvasDocumentChange={onCanvasDocumentChange}
         />
-        <AnnotationStage
-          width={previewW}
-          height={previewH}
-          scale={previewScale}
-          canvasRevision={canvasRevision}
-          compositionCanvasRef={canvasRef}
-          stageRef={stageRef}
-          image={image}
-          preset={preset}
-        />
+        <div style={backgroundOff ? {
+          position: "absolute",
+          inset: 0,
+          clipPath: `inset(${top}px ${right}px ${bottom}px ${left}px)`,
+        } : { display: "contents" }}>
+          <AnnotationStage
+            width={previewW}
+            height={previewH}
+            scale={previewScale}
+            canvasRevision={canvasRevision}
+            compositionCanvasRef={canvasRef}
+            stageRef={stageRef}
+            image={image}
+            preset={preset}
+          />
+        </div>
         <div
           id="annotation-ui-overlay"
           style={{
@@ -160,7 +176,7 @@ export function QuickAccessCanvasArea({
           />
         )}
 
-        {activePop === "shadow" && preset.shadow_enabled && (
+        {!backgroundOff && activePop === "shadow" && preset.shadow_enabled && (
           <ShadowDotOverlay
             preset={preset}
             centerX={centerX}

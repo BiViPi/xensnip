@@ -1,6 +1,9 @@
 use crate::asset::{AssetRegistry, AssetResolveResult};
+use std::borrow::Cow;
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use tauri::image::Image;
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
@@ -82,21 +85,22 @@ pub(crate) fn resolve_safe_export_path(
         return Ok(base_path);
     }
 
-    let mut final_path = base_path.clone();
-    let mut counter = 1u32;
-    while final_path.exists() {
-        let stem = base_path.file_stem().unwrap_or_default().to_string_lossy();
-        let ext = base_path.extension().unwrap_or_default().to_string_lossy();
-        let new_filename = if ext.is_empty() {
-            format!("{stem} ({counter})")
-        } else {
-            format!("{stem} ({counter}).{ext}")
-        };
-        final_path = base_path.with_file_name(new_filename);
-        counter += 1;
+    let stem = base_path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = base_path.extension().unwrap_or_default().to_string_lossy();
+    let suffix = if extension.is_empty() {
+        String::new()
+    } else {
+        format!(".{extension}")
+    };
+    for counter in 1..=u32::MAX {
+        let candidate = base_path.with_file_name(format!("{stem}-{counter:02}{suffix}"));
+        match candidate.symlink_metadata() {
+            Ok(_) => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(candidate),
+            Err(error) => return Err(error.to_string()),
+        }
     }
-
-    Ok(final_path)
+    Err("No available export filename.".into())
 }
 
 #[tauri::command]
@@ -124,16 +128,17 @@ pub fn asset_release(
 }
 
 #[tauri::command]
-pub fn asset_read_png(app_handle: AppHandle, asset_id: String) -> Result<Vec<u8>, String> {
+pub fn asset_read_png(app_handle: AppHandle, asset_id: String) -> Result<Response, String> {
     let registry = app_handle.state::<AssetRegistry>();
     registry
         .get_data(&asset_id)
-        .map(|bytes| (*bytes).clone())
+        .map(|bytes| Response::new((*bytes).clone()))
         .ok_or_else(|| "Asset not found or already dropped.".to_string())
 }
 
 #[tauri::command]
-pub fn clipboard_write_image(app_handle: AppHandle, png_bytes: Vec<u8>) -> Result<(), String> {
+pub fn clipboard_write_image(app_handle: AppHandle, request: Request<'_>) -> Result<(), String> {
+    let png_bytes = read_image_payload(request.body())?;
     let decoded = image::load_from_memory(&png_bytes).map_err(|e| e.to_string())?;
     let rgba = decoded.to_rgba8();
     let image = Image::new_owned(rgba.into_raw(), decoded.width(), decoded.height());
@@ -141,6 +146,16 @@ pub fn clipboard_write_image(app_handle: AppHandle, png_bytes: Vec<u8>) -> Resul
         .clipboard()
         .write_image(&image)
         .map_err(|e| e.to_string())
+}
+
+pub(super) fn read_image_payload(body: &InvokeBody) -> Result<Cow<'_, [u8]>, String> {
+    match body {
+        InvokeBody::Raw(bytes) => Ok(Cow::Borrowed(bytes)),
+        // Tauri serializes typed arrays to JSON if the WebView falls back to postMessage.
+        InvokeBody::Json(value) => serde::Deserialize::deserialize(value)
+            .map(Cow::Owned)
+            .map_err(|_| "Expected a binary image payload.".into()),
+    }
 }
 
 #[tauri::command]
@@ -154,11 +169,24 @@ pub async fn export_save_media(
     let configured_folder = crate::settings::load_or_create_default(&app_handle).export_folder;
     let exact = prefer_exact_filename.unwrap_or(false);
 
-    tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || loop {
         let final_path =
             resolve_safe_export_path(configured_folder.as_deref(), &folder_path, &filename, exact)?;
-        std::fs::write(final_path, bytes).map_err(|e| e.to_string())?;
-        Ok(true)
+        if exact {
+            return std::fs::write(final_path, &bytes)
+                .map(|()| true)
+                .map_err(|e| e.to_string());
+        }
+        match std::fs::File::create_new(final_path) {
+            Ok(mut file) => {
+                return file
+                    .write_all(&bytes)
+                    .map(|()| true)
+                    .map_err(|e| e.to_string());
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -186,6 +214,19 @@ pub async fn select_export_folder(app_handle: AppHandle) -> Result<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_raw_image_bytes_and_webview_fallback() {
+        let raw = InvokeBody::Raw(vec![0, 128, 255]);
+        assert!(matches!(read_image_payload(&raw), Ok(Cow::Borrowed(_))));
+        let fallback = InvokeBody::Json(serde_json::json!([0, 128, 255]));
+        assert_eq!(
+            read_image_payload(&fallback).unwrap().as_ref(),
+            &[0, 128, 255]
+        );
+        let invalid = InvokeBody::Json(serde_json::json!([256]));
+        assert!(read_image_payload(&invalid).is_err());
+    }
 
     fn create_temp_dir(name: &str) -> PathBuf {
         let dir =
@@ -245,17 +286,39 @@ mod tests {
         let canonical = std::fs::canonicalize(&dir).unwrap();
 
         std::fs::write(canonical.join("capture"), b"old").unwrap();
+        std::fs::write(canonical.join("capture-01"), b"numbered").unwrap();
 
         let numbered =
             resolve_safe_export_path(Some(&dir_str), &dir_str, "capture", false).unwrap();
         assert_eq!(
             numbered.file_name().unwrap().to_string_lossy(),
-            "capture (1)"
+            "capture-02"
         );
 
         let exact = resolve_safe_export_path(Some(&dir_str), &dir_str, "capture", true).unwrap();
         assert_eq!(exact.file_name().unwrap().to_string_lossy(), "capture");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unnamed_exports_start_at_one_and_skip_existing_paths_per_extension() {
+        let dir = create_temp_dir("numbered-export");
+        let dir_str = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("capture.png"), b"old").unwrap();
+        std::fs::write(dir.join("capture (1).png"), b"old").unwrap();
+        for number in 1..=99 {
+            std::fs::write(dir.join(format!("capture-{number:02}.png")), b"old").unwrap();
+        }
+        let name_for = |filename| {
+            resolve_safe_export_path(Some(&dir_str), &dir_str, filename, false)
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(name_for("capture.png"), "capture-100.png");
+        assert_eq!(name_for("capture.jpg"), "capture-01.jpg");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

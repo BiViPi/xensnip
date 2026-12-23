@@ -1,4 +1,5 @@
 import React from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { EditorPreset } from "../compose/preset";
 import type { PresentationMode } from "../compose/preset";
 import {
@@ -7,15 +8,24 @@ import {
 } from "../components/icons";
 import { composeCanvasDocumentToBlob, composeToBlob, composeDocumentToBytes } from "../compose/compose";
 import { ScreenshotDocument } from "./useScreenshotDocuments";
-import { composeWithAnnotations } from "../compose/composeWithAnnotations";
+import { composeUnframedPng, composeWithAnnotations } from "../compose/composeWithAnnotations";
 import { flushEditingText } from "../annotate/TextInlineEditor";
 import { useAnnotationStore, useHasAnnotations } from "../annotate/state/store";
-import { normalizeFilenameStem } from "./normalizeFilenameStem";
+import {
+  buildExportFilename,
+  formatBatchExportNotification,
+  runFlatBatchExport,
+  shouldPreferExactFilename,
+} from "./batchExport";
+import type { ToastOptions } from "./Toast";
 import copySound from "../assets/sounds/copy.ogg";
 import exportSound from "../assets/sounds/export.ogg";
 import { clipboardWriteImage, exportSaveMedia, openSettingsWindow, quickAccessSetBusy } from "../ipc/index";
 import { Settings } from "../ipc/types";
-import type { StudioExportHandle } from "../studio/types";
+import {
+  getValidatedStudioExportContext,
+  type StudioExportSnapshot,
+} from "../quick-access/useStudioScreenPreparation";
 import { exportStudioPng } from "@studio-impl/export/exportStudio";
 import { RatioControl } from "./controls/Ratio";
 import { SliderControl } from "./controls/Slider";
@@ -30,12 +40,14 @@ import "../studio/ui/StudioQuickBar.css";
 import type { AnnotateObject } from "../annotate/state/types";
 
 interface Props {
+  backgroundOff?: boolean;
+  onBackgroundToggle?: () => void;
   preset: EditorPreset;
   setPreset: (p: EditorPreset | ((prev: EditorPreset) => EditorPreset)) => void;
   image: HTMLImageElement;
   isActionInFlight: boolean;
   setIsActionInFlight: (v: boolean) => void;
-  showToast: (m: string, t?: "success" | "error") => void;
+  showToast: (m: string, t?: "success" | "error", options?: ToastOptions) => void;
   activePop: string | null;
   onActivePopChange: (n: string | null) => void;
   settings: Settings | null;
@@ -48,17 +60,19 @@ interface Props {
   presentationMode: PresentationMode;
   studioDisabled?: boolean;
   onPresentationModeChange: (m: PresentationMode) => void;
-  studioExportHandle: StudioExportHandle | null;
-  isStudioBaking?: boolean;
+  studioExportSnapshot?: StudioExportSnapshot | null;
+  getStudioExportSnapshot?: () => StudioExportSnapshot | null;
 }
 
 const QUICK_ACCESS_SESSION_BUSY_TOKEN = "quick_access_session";
 
 export function QuickBar({
+  backgroundOff = false, onBackgroundToggle,
   preset, setPreset, image, isActionInFlight, setIsActionInFlight, showToast,
   activePop, onActivePopChange, settings, onRefreshSettings, onOpenPresetManager,
   documents, activeDocument, onClearAllSession, onFlush,
-  presentationMode, studioDisabled = false, onPresentationModeChange, studioExportHandle, isStudioBaking = false,
+  presentationMode, studioDisabled = false, onPresentationModeChange,
+  studioExportSnapshot, getStudioExportSnapshot,
 }: Props) {
   const dockRef = React.useRef<HTMLDivElement>(null);
   const hasAnnotations = useHasAnnotations();
@@ -117,50 +131,76 @@ export function QuickBar({
     }
   }, []);
 
-  const buildExportBaseName = (
+  const buildExportBaseName = buildExportFilename;
+
+  const composeFlatActive = (
     doc: ScreenshotDocument | null,
-    extension: string
-  ): string => {
-    const stem = normalizeFilenameStem(doc?.filename ?? "");
-    return `${stem || "capture"}.${extension}`;
+    latestObjects: AnnotateObject[],
+    format = "image/png",
+  ) => {
+    if (backgroundOff) {
+      if (!doc) throw new Error("No active capture to compose.");
+      return composeUnframedPng(doc, preset, latestObjects);
+    }
+    const canvas = doc?.canvas;
+    const requiresCanvas = canvas &&
+      (canvas.images.length > 1 || canvas.images.some((item) => item.sourceCrop !== null));
+    if (latestObjects.length > 0) {
+      return composeWithAnnotations(image, preset, latestObjects, format, 1.0, requiresCanvas ? canvas : undefined);
+    }
+    return requiresCanvas
+      ? composeCanvasDocumentToBlob(canvas, preset, format, 1.0)
+      : composeToBlob(image, preset, format, 1.0);
   };
 
-  const shouldPreferExactFilename = (doc: ScreenshotDocument | null): boolean => {
-    return normalizeFilenameStem(doc?.filename ?? "") !== "";
+  const resolveStudioSnapshot = (): StudioExportSnapshot | null =>
+    getStudioExportSnapshot ? getStudioExportSnapshot() : (studioExportSnapshot ?? null);
+
+  const acquireStudioExport = (
+    latestObjects: AnnotateObject[],
+    expectedRevisionKey?: string,
+  ) => {
+    const result = getValidatedStudioExportContext(
+      resolveStudioSnapshot(),
+      latestObjects,
+      expectedRevisionKey,
+    );
+    if (!result.ok) {
+      showToast(result.reason, "error");
+      return null;
+    }
+    return result.context;
   };
+
+  const isStudioPrepBlocked =
+    presentationMode === "studio" &&
+    (studioExportSnapshot?.preparation.status === "preparing" ||
+      studioExportSnapshot?.preparation.status === "error" ||
+      studioExportSnapshot?.preparation.status === "unavailable");
 
   const handleCopy = async () => {
     if (isActionInFlight) return;
     flushEditingText();
     const latestObjects = getLatestObjects();
-    if (presentationMode === "studio" && isStudioBaking) {
-      showToast("Studio is still preparing annotations...", "error");
+    const lockedStudio = presentationMode === "studio"
+      ? acquireStudioExport(latestObjects)
+      : null;
+    if (presentationMode === "studio" && !lockedStudio) {
       return;
-    }
-    const readyStudioHandle = presentationMode === "studio" ? studioExportHandle : null;
-    if (presentationMode === "studio") {
-      if (!readyStudioHandle?.isReady) {
-        showToast("Studio is still loading", "error");
-        return;
-      }
     }
     setIsActionInFlight(true);
     await setQuickAccessBusy(true);
     try {
       let bytes: Uint8Array;
       if (presentationMode === 'studio') {
-        bytes = await exportStudioPng(readyStudioHandle!, preset.ratio);
+        const verifiedBeforeRender = acquireStudioExport(getLatestObjects(), lockedStudio!.revisionKey);
+        if (!verifiedBeforeRender) return;
+        bytes = await exportStudioPng(verifiedBeforeRender.handle, verifiedBeforeRender.ratio);
+        const verifiedAfterRender = acquireStudioExport(getLatestObjects(), lockedStudio!.revisionKey);
+        if (!verifiedAfterRender) return;
       } else {
         onFlush();
-        const requiresCanvasRenderer =
-          activeDocument?.canvas.images.length
-            ? activeDocument.canvas.images.length > 1 || activeDocument.canvas.images.some((item) => item.sourceCrop !== null)
-            : false;
-        bytes = latestObjects.length > 0
-          ? await composeWithAnnotations(image, preset, latestObjects, "image/png", 1.0, requiresCanvasRenderer ? activeDocument?.canvas : undefined)
-          : requiresCanvasRenderer && activeDocument
-            ? await composeCanvasDocumentToBlob(activeDocument.canvas, preset)
-            : await composeToBlob(image, preset);
+        bytes = await composeFlatActive(activeDocument, latestObjects);
       }
       await clipboardWriteImage(bytes);
       if (settings?.play_copy_sound) {
@@ -185,91 +225,89 @@ export function QuickBar({
     }
     flushEditingText();
     const latestObjects = getLatestObjects();
-    if (presentationMode === "studio" && isStudioBaking) {
-      showToast("Studio is still preparing annotations...", "error");
+    const lockedStudio = presentationMode === "studio"
+      ? acquireStudioExport(latestObjects)
+      : null;
+    if (presentationMode === "studio" && !lockedStudio) {
       return;
     }
-    const readyStudioHandle = presentationMode === "studio" ? studioExportHandle : null;
-    if (presentationMode === "studio") {
-      if (!readyStudioHandle?.isReady) {
-        showToast("Studio is still loading", "error");
-        return;
-      }
-    }
+    const targetStudioDoc = activeDocument;
 
     setIsActionInFlight(true);
     await setQuickAccessBusy(true);
     try {
       if (presentationMode === 'studio') {
+        const verifiedBeforeRender = acquireStudioExport(getLatestObjects(), lockedStudio!.revisionKey);
+        if (!verifiedBeforeRender) {
+          savedAny = false;
+          return;
+        }
         const docsToExport = documents.filter((d) => d.isExportChecked);
-        const batchRequested = docsToExport.some((doc) => doc.id !== activeDocument?.id);
+        const batchRequested = docsToExport.some((doc) => doc.id !== targetStudioDoc?.id);
         if (batchRequested) {
           showToast("Batch export is not supported in Studio mode - exporting active capture.", "error");
         }
-        const bytes = await exportStudioPng(readyStudioHandle!, preset.ratio);
-        await exportSaveMedia(
+        const bytes = await exportStudioPng(verifiedBeforeRender.handle, verifiedBeforeRender.ratio);
+        const verifiedAfterRender = acquireStudioExport(getLatestObjects(), lockedStudio!.revisionKey);
+        if (!verifiedAfterRender) {
+          savedAny = false;
+          return;
+        }
+        const saved = await exportSaveMedia(
           bytes,
           settings.export_folder,
-          buildExportBaseName(activeDocument, 'png'),
-          shouldPreferExactFilename(activeDocument),
+          buildExportBaseName(targetStudioDoc, 'png'),
+          shouldPreferExactFilename(targetStudioDoc),
         );
+        if (saved !== true) {
+          throw new Error("Save failed");
+        }
         showToast("Saved", "success");
       } else {
-        const format = settings.export_format === "JPEG" ? "image/jpeg" : "image/png";
-        const ext = settings.export_format === "JPEG" ? "jpg" : "png";
+        const useJpeg = !backgroundOff && settings.export_format === "JPEG";
+        const format = useJpeg ? "image/jpeg" : "image/png";
+        const ext = useJpeg ? "jpg" : "png";
         const docsToExport = documents.filter(d => d.isExportChecked);
 
         if (docsToExport.length === 0 && activeDocument) {
           onFlush();
-          const requiresCanvasRenderer =
-            activeDocument.canvas.images.length > 1 ||
-            activeDocument.canvas.images.some((item) => item.sourceCrop !== null);
-          const bytes = latestObjects.length > 0
-            ? await composeWithAnnotations(image, preset, latestObjects, format, 1.0, requiresCanvasRenderer ? activeDocument.canvas : undefined)
-            : requiresCanvasRenderer
-              ? await composeCanvasDocumentToBlob(activeDocument.canvas, preset, format, 1.0)
-              : await composeToBlob(image, preset, format, 1.0);
-          await exportSaveMedia(
+          const bytes = await composeFlatActive(activeDocument, latestObjects, format);
+          const saved = await exportSaveMedia(
             bytes,
             settings.export_folder,
             buildExportBaseName(activeDocument, ext),
             shouldPreferExactFilename(activeDocument),
           );
+          if (saved !== true) {
+            throw new Error("Save failed");
+          }
           showToast("Saved", "success");
         } else {
           onFlush();
-          let successCount = 0;
-          for (const doc of docsToExport) {
-            try {
-              let bytes;
+          const result = await runFlatBatchExport({
+            selectedDocs: docsToExport,
+            allDocuments: documents,
+            extension: ext,
+            composeItem: async (doc) => {
               if (doc.id === activeDocument?.id) {
-                const requiresCanvasRenderer =
-                  doc.canvas.images.length > 1 ||
-                  doc.canvas.images.some((item) => item.sourceCrop !== null);
-                bytes = latestObjects.length > 0
-                  ? await composeWithAnnotations(image, preset, latestObjects, format, 1.0, requiresCanvasRenderer ? doc.canvas : undefined)
-                  : requiresCanvasRenderer
-                    ? await composeCanvasDocumentToBlob(doc.canvas, preset, format, 1.0)
-                    : await composeToBlob(image, preset, format, 1.0);
-              } else {
-                bytes = await composeDocumentToBytes(doc, format, 1.0);
+                return composeFlatActive(doc, latestObjects, format);
               }
-              await exportSaveMedia(
-                bytes,
-                settings.export_folder,
-                buildExportBaseName(doc, ext),
-                shouldPreferExactFilename(doc),
-              );
-              successCount++;
-            } catch (e) {
-              console.error(`Failed to export ${doc.id}`, e);
-            }
-          }
-          if (successCount === 0) {
-            savedAny = false;
-            showToast("Failed to save images", "error");
+              return backgroundOff
+                ? composeUnframedPng(doc, doc.preset, doc.annotation.objects)
+                : composeDocumentToBytes(doc, format, 1.0);
+            },
+            saveItem: (bytes, filename, preferExact) =>
+              exportSaveMedia(bytes, settings.export_folder!, filename, preferExact),
+          });
+          const notification = formatBatchExportNotification(result);
+          savedAny = notification.playSound;
+          if (notification.subtitle || notification.durationMs) {
+            showToast(notification.message, notification.type, {
+              subtitle: notification.subtitle,
+              durationMs: notification.durationMs,
+            });
           } else {
-            showToast(`Exported ${successCount} items`, "success");
+            showToast(notification.message, notification.type);
           }
         }
       }
@@ -318,16 +356,11 @@ export function QuickBar({
     if (isActionInFlight) return;
     flushEditingText();
     const latestObjects = getLatestObjects();
-    if (presentationMode === "studio" && isStudioBaking) {
-      showToast("Studio is still preparing annotations...", "error");
+    const lockedStudio = presentationMode === "studio"
+      ? acquireStudioExport(latestObjects)
+      : null;
+    if (presentationMode === "studio" && !lockedStudio) {
       return;
-    }
-    const readyStudioHandle = presentationMode === "studio" ? studioExportHandle : null;
-    if (presentationMode === "studio") {
-      if (!readyStudioHandle?.isReady) {
-        showToast("Studio is still loading", "error");
-        return;
-      }
     }
     setIsActionInFlight(true);
     await setQuickAccessBusy(true);
@@ -335,24 +368,17 @@ export function QuickBar({
       let bytes: Uint8Array;
       
       if (presentationMode === 'studio') {
-        bytes = await exportStudioPng(readyStudioHandle!, preset.ratio);
+        const verifiedBeforeRender = acquireStudioExport(getLatestObjects(), lockedStudio!.revisionKey);
+        if (!verifiedBeforeRender) return;
+        bytes = await exportStudioPng(verifiedBeforeRender.handle, verifiedBeforeRender.ratio);
+        const verifiedAfterRender = acquireStudioExport(getLatestObjects(), lockedStudio!.revisionKey);
+        if (!verifiedAfterRender) return;
       } else {
         onFlush();
-        const requiresCanvasRenderer =
-          activeDocument?.canvas.images.length
-            ? activeDocument.canvas.images.length > 1 || activeDocument.canvas.images.some((item) => item.sourceCrop !== null)
-            : false;
-        bytes = latestObjects.length > 0
-          ? await composeWithAnnotations(image, preset, latestObjects, "image/png", 1.0, requiresCanvasRenderer ? activeDocument?.canvas : undefined)
-          : requiresCanvasRenderer && activeDocument
-            ? await composeCanvasDocumentToBlob(activeDocument.canvas, preset)
-            : await composeToBlob(image, preset);
+        bytes = await composeFlatActive(activeDocument, latestObjects);
       }
       
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("pin_create", {
-        pngBytes: bytes,
-      });
+      await invoke("pin_create", bytes);
       
       showToast("Pinned to screen", "success");
     } catch (err) {
@@ -426,6 +452,20 @@ export function QuickBar({
           inert={presentationMode === 'studio'}
           aria-hidden={presentationMode === 'studio'}
         >
+          {onBackgroundToggle && (
+            <Tooltip text="Toggle background for this session">
+              <button
+                type="button"
+                className="xs-btn xs-icon-btn"
+                aria-label="Background enabled"
+                aria-pressed={!backgroundOff}
+                disabled={isActionInFlight}
+                onClick={onBackgroundToggle}
+              >
+                {backgroundOff ? "Off" : "On"}
+              </button>
+            </Tooltip>
+          )}
           <div style={{ position: "relative", display: 'flex', width: 'fit-content' }}>
             <Tooltip text="Background">
               <button className={`xs-btn xs-icon-btn ${activePop === 'background' ? 'active' : ''}`} onClick={() => toggle('background')} aria-label="Background">
@@ -549,9 +589,9 @@ export function QuickBar({
 
       {/* Actions */}
       <div style={{ display: 'flex', gap: '12px' }}>
-        <button className="xs-btn xs-action-secondary" onClick={handlePin} disabled={isActionInFlight}>Pin</button>
-        <button className="xs-btn xs-action-primary" onClick={handleCopy} disabled={isActionInFlight}><CopyIcon /> Copy</button>
-        <button className="xs-btn xs-action-secondary" onClick={handleExport} disabled={isActionInFlight}><ExportIcon /> Export</button>
+        <button className="xs-btn xs-action-secondary" onClick={handlePin} disabled={isActionInFlight || isStudioPrepBlocked}>Pin</button>
+        <button className="xs-btn xs-action-primary" onClick={handleCopy} disabled={isActionInFlight || isStudioPrepBlocked}><CopyIcon /> Copy</button>
+        <button className="xs-btn xs-action-secondary" onClick={handleExport} disabled={isActionInFlight || isStudioPrepBlocked}><ExportIcon /> Export</button>
         <div className="xs-divider" />
         <Tooltip text="Settings">
           <button

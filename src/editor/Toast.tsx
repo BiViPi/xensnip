@@ -1,3 +1,8 @@
+export interface ToastOptions {
+  subtitle?: string;
+  durationMs?: number;
+}
+
 export interface ToastProps {
   message: string;
   subtitle?: string;
@@ -11,9 +16,10 @@ const CheckIcon = () => (
   </svg>
 );
 
-export function Toast({ message, type, onClose }: ToastProps) {
+export function Toast({ message, subtitle, type, onClose }: ToastProps) {
+  const hasSubtitle = Boolean(subtitle);
   return (
-    <div className={`xs-toast ${type}`}>
+    <div className={`xs-toast ${type}${hasSubtitle ? " has-subtitle" : ""}`}>
       <div className="toast-icon">
         {type === "success" ? <CheckIcon /> : (
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ width: 14, height: 14 }}>
@@ -23,9 +29,16 @@ export function Toast({ message, type, onClose }: ToastProps) {
           </svg>
         )}
       </div>
-      <div className="toast-title">{message}</div>
+      {hasSubtitle ? (
+        <div className="toast-body">
+          <div className="toast-title">{message}</div>
+          <div className="toast-subtitle">{subtitle}</div>
+        </div>
+      ) : (
+        <div className="toast-title">{message}</div>
+      )}
       {onClose && (
-        <button className="toast-close-btn" onClick={onClose}>
+        <button className="toast-close-btn" onClick={onClose} aria-label="Close notification">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ width: 14, height: 14 }}>
             <path d="M18 6 6 18M6 6l12 12" />
           </svg>

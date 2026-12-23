@@ -2,7 +2,9 @@ import Konva from 'konva';
 import { getCompositionDimensions, drawComposition, preloadWallpaper } from "./core";
 import type { EditorPreset } from "./preset";
 import { getSelectedCanvasImage, type CanvasDocument } from "../editor/canvasDocument";
-import { drawCanvasDocument, getCanvasDocumentDimensions } from "./canvasDocument";
+import { drawCanvasDocument, getCanvasDocumentBounds, getCanvasDocumentDimensions } from "./canvasDocument";
+import { unframedPreset } from "./unframedPreset";
+import type { ScreenshotDocument } from "../editor/useScreenshotDocuments";
 import {
   AnnotateObject,
   ArrowObject,
@@ -43,6 +45,43 @@ interface ComposedCanvasResult {
   screenY: number;
   screenW: number;
   screenH: number;
+}
+
+export async function composeUnframedPng(
+  capture: Pick<ScreenshotDocument, "image" | "canvas">,
+  editedPreset: EditorPreset,
+  objects: AnnotateObject[],
+): Promise<Uint8Array> {
+  const preset = unframedPreset(editedPreset);
+  const dims = getCanvasDocumentDimensions(capture.canvas, preset);
+  const output = document.createElement("canvas");
+  output.width = dims.contentW;
+  output.height = dims.contentH;
+  const ctx = output.getContext("2d");
+  if (!ctx) throw new Error("Could not create the unframed image");
+
+  if (objects.length > 0) {
+    const { canvas } = await renderComposedCanvas(capture.image, preset, objects, capture.canvas);
+    const bounds = getCanvasDocumentBounds(capture.canvas);
+    const x = Math.round(dims.contentOffsetX + bounds.minX);
+    const y = Math.round(dims.contentOffsetY + bounds.minY);
+    ctx.drawImage(canvas, x, y, output.width, output.height, 0, 0, output.width, output.height);
+  } else {
+    const compactPreset: EditorPreset = { ...preset, padding: 0, ratio: "Auto" };
+    drawCanvasDocument(ctx, capture.canvas, compactPreset, getCanvasDocumentDimensions(capture.canvas, compactPreset));
+  }
+  return new Promise((resolve, reject) => {
+    output.toBlob((png) => {
+      if (!png) {
+        reject(new Error("Could not encode the unframed PNG"));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(reader.error);
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+      reader.readAsArrayBuffer(png);
+    }, "image/png");
+  });
 }
 
 async function renderComposedCanvas(
