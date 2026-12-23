@@ -28,17 +28,47 @@ coverage/
 !.vscode/extensions.json
 .idea
 .DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# Caches & test artifacts
+.pnpm-store/
+.vite/
+.cache/
+.eslintcache
+*.tsbuildinfo
+test-results/
+playwright-report/
+
+# Local Windows / Tauri release artifacts
+*.msi
+*.nsis
+*.exe
+*.pdb
+*.sig
+src-tauri/WixTools/
+
+# Local AI / knowledge-graph tooling
 .gitnexus/
 AGENTS.md
 CLAUDE.md
 .claude/
 .codex/
+.agents/
+.cursor/
+.windsurf/
+.gemini/
 graphify-out/
 src/__tests__/__fixtures__/export-fidelity/**/*.diff.png
 
-# Studio private submodule — Three.js implementation (separate private repo)
+# Studio private submodule — tracked as a gitlink via .gitmodules (separate private repo)
